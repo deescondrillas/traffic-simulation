@@ -3,7 +3,6 @@
 # 2026-11-30
 
 from config import (
-  AUTO_ORBIT_STEP,
   BLINKER_COLOR,
   BLINKER_PERIOD,
   BRAKE_COLOR,
@@ -18,17 +17,13 @@ from config import (
   ROAD_Y,
   TAIL_LAMP,
   TIRE_RADIUS,
-  CAMERA_MAX_DISTANCE,
-  CAMERA_MAX_ELEVATION,
-  CAMERA_MIN_DISTANCE,
-  CAMERA_MIN_HEIGHT,
-  CAMERA_START_DISTANCE,
-  CAMERA_START_ELEVATION,
-  CAMERA_TARGET,
+  CAMERA_VIEWS,
+  CHASE_AHEAD,
+  CHASE_BACK,
+  CHASE_HEIGHT,
   CLEAR_COLOR,
   FOVY,
   GREEN_BLINK_PERIOD,
-  ELEVATION_STEP,
   LAMP_COLOR_TOLERANCE,
   LAMP_HALO_ALPHA,
   LAMP_HALO_OFFSET,
@@ -37,9 +32,14 @@ from config import (
   LAMP_MESH_COLORS,
   LAMP_OFF_FACTOR,
   LAMP_ON_COLORS,
+  LIGHT_DIFFUSE,
+  LIGHT_DIRECTION,
   MAP_OBJ,
+  ORBIT_DISTANCE,
+  ORBIT_ELEVATION,
+  ORBIT_START_ANGLE,
   ORBIT_STEP,
-  ZOOM_FACTOR,
+  ORBIT_TARGET,
   SCREEN_HEIGHT,
   SCREEN_WIDTH,
   TRAFFIC_LIGHT_HEIGHT,
@@ -47,9 +47,10 @@ from config import (
   ZFAR,
   ZNEAR,
 )
-from math import asin, cos, degrees, radians, sin, tau
+from math import cos, radians, sin, tau
 from agents.car_agent import STOPPED, YIELDING
 from visual.objloader import OBJ
+from visual.sky import Sky
 from OpenGL.arrays import vbo
 from OpenGL.GLU import *
 from OpenGL.GL import *
@@ -279,45 +280,59 @@ def setup_gl(zfar: float = ZFAR) -> None:
   gluPerspective(FOVY, SCREEN_WIDTH / SCREEN_HEIGHT, ZNEAR, zfar)
   glMatrixMode(GL_MODELVIEW)
   glLightfv(GL_LIGHT0, GL_AMBIENT, (0.5, 0.5, 0.5, 1.0))
-  glLightfv(GL_LIGHT0, GL_DIFFUSE, (0.5, 0.5, 0.5, 1.0))
+  glLightfv(GL_LIGHT0, GL_DIFFUSE, LIGHT_DIFFUSE)
   glEnable(GL_LIGHTING)
   glEnable(GL_LIGHT0)
   glEnable(GL_COLOR_MATERIAL)
   glEnable(GL_NORMALIZE) # los coches usan glScalef; sin esto la luz falla
 
 
-class OrbitCamera:
-  """Cámara sobre una esfera centrada en `target`: ángulo, elevación y distancia; siempre lo mira."""
+class Camera:
+  """Vistas fijas que se eligen con las teclas 1 a 5; ninguna se mueve con el teclado.
 
-  def __init__(
-    self,
-    target: Vec3 = CAMERA_TARGET,
-    distance: float = CAMERA_START_DISTANCE,
-    elevation: float = CAMERA_START_ELEVATION,
-  ) -> None:
-    self.target = target
-    self.distance = distance
-    self.elevation = elevation # grados
-    self.angle = 0.0 # grados
-    self.auto_orbit = True
+  1. Órbita automática alrededor del Arco.
+  2–4. Puntos fijos de `CAMERA_VIEWS`: la Étoile desde arriba y dos cruces.
+  5. Detrás de un coche; cada vez que se elige pasa al siguiente.
+  """
 
-  def update(self, turn: int, climb: int, zoom: int) -> None:
-    """`turn`, `climb` y `zoom` valen −1, 0 o 1 según las teclas presionadas."""
-    self.angle += ORBIT_STEP * turn + AUTO_ORBIT_STEP * self.auto_orbit
-    self.distance = min(CAMERA_MAX_DISTANCE, max(CAMERA_MIN_DISTANCE, self.distance / ZOOM_FACTOR ** zoom))
-    # Elevación mínima para que el ojo no baje de CAMERA_MIN_HEIGHT; depende de la distancia
-    floor = degrees(asin(max(-1.0, min(1.0, (CAMERA_MIN_HEIGHT - self.target[1]) / self.distance))))
-    self.elevation = min(CAMERA_MAX_ELEVATION, max(floor, self.elevation + ELEVATION_STEP * climb))
+  def __init__(self) -> None:
+    self.view = 1
+    self.angle = ORBIT_START_ANGLE # grados
+    self.followed = -1 # índice del coche de la vista 5
 
-  def apply(self) -> None:
+  def select(self, view: int) -> None:
+    if view == 5:
+      self.followed += 1
+    self.view = view
+
+  def apply(self, model) -> None:
     glLoadIdentity()
-    ground = self.distance * cos(radians(self.elevation)) # radio de la órbita en el plano horizontal
-    eye_x = self.target[0] + ground * sin(radians(self.angle))
-    eye_y = self.target[1] + self.distance * sin(radians(self.elevation))
-    eye_z = self.target[2] + ground * cos(radians(self.angle))
-    gluLookAt(eye_x, eye_y, eye_z, *self.target, 0.0, 1.0, 0.0)
+    if self.view == 1:
+      self.angle += ORBIT_STEP
+      gluLookAt(*self._orbit_eye(), *ORBIT_TARGET, 0.0, 1.0, 0.0)
+    elif self.view == 5 and model.cars:
+      gluLookAt(*self._chase(model.cars[self.followed % len(model.cars)]), 0.0, 1.0, 0.0)
+    else:
+      eye, target, up = CAMERA_VIEWS.get(self.view, CAMERA_VIEWS[2])
+      gluLookAt(*eye, *target, *up)
     # La luz se fija después de la cámara para que quede en coordenadas del mundo
-    glLightfv(GL_LIGHT0, GL_POSITION, (0.5, 1.0, 1.0, 0.0))
+    glLightfv(GL_LIGHT0, GL_POSITION, LIGHT_DIRECTION)
+
+  def _orbit_eye(self) -> Vec3:
+    ground = ORBIT_DISTANCE * cos(radians(ORBIT_ELEVATION)) # radio de la órbita en el plano horizontal
+    return (
+      ORBIT_TARGET[0] + ground * sin(radians(self.angle)),
+      ORBIT_TARGET[1] + ORBIT_DISTANCE * sin(radians(ORBIT_ELEVATION)),
+      ORBIT_TARGET[2] + ground * cos(radians(self.angle)),
+    )
+
+  @staticmethod
+  def _chase(car) -> tuple[float, ...]:
+    """Ojo y objetivo detrás del coche; su frente (+X del modelo) apunta a (cos ψ, −sin ψ)."""
+    x, z, psi, _ = car.render_pose()
+    fx, fz = cos(psi), -sin(psi)
+    return (x - CHASE_BACK * fx, ROAD_Y + CHASE_HEIGHT, z - CHASE_BACK * fz,
+            x + CHASE_AHEAD * fx, ROAD_Y + 1.0, z + CHASE_AHEAD * fz)
 
 
 def _compile_by_material(path: str, swapyz: bool = False) -> int:
@@ -328,23 +343,68 @@ def _compile_by_material(path: str, swapyz: bool = False) -> int:
   """
   obj = _MeshData(path, swapyz=swapyz)
   by_material = {}
-  for face, norms, _, material in obj.faces:
+  for face, norms, texs, material in obj.faces:
     for k in range(1, len(face) - 1):
       by_material.setdefault(material, []).extend(
-        (face[i] - 1, norms[i] - 1 if norms[i] > 0 else None) for i in (0, k, k + 1)
+        (face[i] - 1, norms[i] - 1 if norms[i] > 0 else None, texs[i] - 1 if texs[i] > 0 else None)
+        for i in (0, k, k + 1)
       )
   gl_list = glGenLists(1)
   glNewList(gl_list, GL_COMPILE)
   for material, corners in by_material.items():
-    glColor3fv(obj.mtl[material]["Kd"] if material in obj.mtl else (1.0, 1.0, 1.0))
+    mtl = obj.mtl.get(material, {})
+    if "texture_Kd" in mtl:
+      # La textura ya trae el color; en blanco no se oscurece
+      glEnable(GL_TEXTURE_2D)
+      glBindTexture(GL_TEXTURE_2D, mtl["texture_Kd"])
+      glColor3f(1.0, 1.0, 1.0)
+    else:
+      glDisable(GL_TEXTURE_2D)
+      glColor3fv(mtl.get("Kd", (1.0, 1.0, 1.0)))
     glBegin(GL_TRIANGLES)
-    for v, n in corners:
+    for v, n, t in corners:
       if n is not None:
         glNormal3fv(obj.normals[n])
+      if t is not None:
+        glTexCoord2fv(obj.texcoords[t])
       glVertex3fv(obj.vertices[v])
     glEnd()
+  glDisable(GL_TEXTURE_2D)
   glEndList()
   return gl_list
+
+
+# Nodos reducidos: cada transformación es el producto S·R·T ya resuelto (forma cerrada),
+# en el orden por columnas que espera glMultMatrixf.
+
+def _body_matrix(x: float, y: float, z: float, yaw: float, scale: float) -> tuple[float, ...]:
+  """T(x, y, z) · R_y(yaw) · S(scale): coloca, orienta y escala el coche."""
+  c, n = scale * cos(yaw), scale * sin(yaw)
+  return (c,   0.0,   -n,  0.0,
+          0.0, scale, 0.0, 0.0,
+          n,   0.0,   c,   0.0,
+          x,   y,     z,   1.0)
+
+
+def _wheel_matrix(center: Vec3, steer: float, spin: float) -> tuple[float, ...]:
+  """T(center) · R_y(steer) · R_z(spin): la llanta rueda sobre su eje y gira con la dirección."""
+  cs, ss, cr, sr = cos(steer), sin(steer), cos(spin), sin(spin)
+  return (cs * cr,  sr, -ss * cr, 0.0,
+          -cs * sr, cr, ss * sr,  0.0,
+          ss,       0.0, cs,      0.0,
+          *center, 1.0)
+
+
+def _light_matrix(x: float, z: float, yaw: float) -> tuple[float, ...]:
+  """T(x, 0, z) · R_y(yaw) · S(−1, 1, 1).
+
+  Espejo en X: el brazo del modelo apunta a la derecha del conductor y el poste va en la esquina derecha.
+  """
+  c, n = cos(yaw), sin(yaw)
+  return (-c,  0.0, n,   0.0,
+          0.0, 1.0, 0.0, 0.0,
+          n,   0.0, c,   0.0,
+          x,   0.0, z,   1.0)
 
 
 class CarMesh:
@@ -362,11 +422,9 @@ class CarMesh:
 
   def draw(self, car, time: float) -> None:
     x, z, psi, steer = car.render_pose()
-    spin = -degrees(car.odometer / (TIRE_RADIUS * CAR_SCALE)) # negativo: ruedan hacia adelante
+    spin = -car.odometer / (TIRE_RADIUS * CAR_SCALE) # rad; negativo: ruedan hacia adelante
     glPushMatrix()
-    glTranslatef(x, ROAD_Y + self._lift, z)
-    glRotatef(degrees(psi), 0.0, 1.0, 0.0)
-    glScalef(CAR_SCALE, CAR_SCALE, CAR_SCALE)
+    glMultMatrixf(_body_matrix(x, ROAD_Y + self._lift, z, psi, CAR_SCALE))
     self._body(car.hue).draw()
     self._wheel(self._rear, REAR_AXLE, 0.0, spin)
     self._wheel(self._front_left, FRONT_TIRE, steer, spin)
@@ -387,9 +445,7 @@ class CarMesh:
   @staticmethod
   def _wheel(mesh: _Mesh, center: Vec3, steer: float, spin: float) -> None:
     glPushMatrix()
-    glTranslatef(*center)
-    glRotatef(degrees(steer), 0.0, 1.0, 0.0) # dirección (eje vertical)
-    glRotatef(spin, 0.0, 0.0, 1.0)           # rodar sobre su eje
+    glMultMatrixf(_wheel_matrix(center, steer, spin))
     mesh.draw()
     glPopMatrix()
 
@@ -425,18 +481,18 @@ class CityRenderer:
   """Dibuja el mapa, los semáforos y los coches de un `CityModel`, sin modificarlo."""
 
   def __init__(self) -> None:
+    self._sky = Sky()
+    self._sky.enable_fog()
     self._map = _compile_by_material(MAP_OBJ)
     self._light = TrafficLightMesh()
     self._car = CarMesh()
 
   def draw(self, model) -> None:
+    self._sky.draw()
     glCallList(self._map)
     for light in model.light_heads:
       glPushMatrix()
-      glTranslatef(light.x, 0.0, light.z)
-      glRotatef(degrees(light.yaw), 0.0, 1.0, 0.0)
-      # Espejo: el brazo del modelo apunta a la derecha del conductor y el poste va en la esquina derecha
-      glScalef(-1.0, 1.0, 1.0)
+      glMultMatrixf(_light_matrix(light.x, light.z, light.yaw))
       self._light.draw(lit_lamp(light.state, light.state_time))
       glPopMatrix()
     for car in model.cars:
@@ -444,5 +500,6 @@ class CityRenderer:
 
   def free(self) -> None:
     glDeleteLists(self._map, 1)
+    self._sky.free()
     self._light.free()
     self._car.free()

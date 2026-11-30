@@ -196,8 +196,7 @@ class CarAgent(ap.Agent):
 
         if lane.end_lane == "ring":                       # radio saliente: manda el semáforo
             light = self.model.light_of[self.lane_id]
-            blocked = end_idx.window(lane.end_s - lane.tail_len - CAR_LENGTH, front, exclude=self)
-            return light.allows("MERGE", dist_stop, self.v) and not blocked
+            return light.allows("MERGE", dist_stop, self.v) and not self.merge_blocked()
 
         if dist_stop > DECISION_DIST or not self.is_first():   # todavía no decide: se acerca
             self.encounter = None
@@ -227,6 +226,28 @@ class CarAgent(ap.Agent):
         elif e["winner"] is None and self.model.time >= e["retry_at"]:
             self.model.play_merge(self)
         return e["winner"] == ROLE_B and not blocked
+
+    def merge_blocked(self) -> bool:
+        """¿Hay conflicto en el anillo exterior para incorporarse con el semáforo en verde?
+
+        No cuentan los de su mismo radio que ya van por la curva (los sigue con el IDM), y quien ya pasó
+        la incorporación solo estorba si está detenido: si avanza, el IDM lo sigue al cruzar la línea.
+        """
+        lane = self.lane
+        idx = self.model.index["ring"]
+        ring_len = idx.lane.length
+        downstream = CAR_LENGTH + MIN_GAP
+        upstream = lane.tail_len + CAR_LENGTH
+        for s, car in zip(idx.s, idx.cars):
+            if car.lane_id == self.lane_id:
+                continue
+            past = (s - lane.end_s) % ring_len           # m después del punto de incorporación
+            if past <= downstream:
+                if car.v < STOP_EPS:
+                    return True
+            elif past >= ring_len - upstream:
+                return True
+        return False
 
     def is_first(self) -> bool:
         """¿Es el primero de su radio que aún no cruza la línea?"""

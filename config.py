@@ -183,15 +183,34 @@ FPS = 60
 FOVY = 45.0
 ZNEAR = 1.0
 ZFAR = 2000.0
-CLEAR_COLOR = (0.55, 0.62, 0.7, 1.0)
-CAMERA_TARGET = (0.0, 25.0, 0.0)  # m, el Arco
-CAMERA_START_DISTANCE = 416.0     # m del ojo al objetivo
-CAMERA_MIN_DISTANCE = 20.0
-CAMERA_MAX_DISTANCE = 1200.0      # por debajo de ZFAR para no recortar la ciudad
-CAMERA_START_ELEVATION = 33.0     # grados sobre el horizonte del objetivo
-CAMERA_MAX_ELEVATION = 89.0       # a 90° la vista coincide con el vector "arriba" de gluLookAt
-CAMERA_MIN_HEIGHT = 2.0           # m: el ojo nunca baja del piso
-ORBIT_STEP = 1.0    # grados por cuadro
-AUTO_ORBIT_STEP = ORBIT_STEP / 5
-ELEVATION_STEP = 0.5  # grados por cuadro
-ZOOM_FACTOR = 1.02    # la distancia se multiplica o divide por esto en cada cuadro
+CLEAR_COLOR = (0.55, 0.7, 0.85, 1.0)  # cielo
+LIGHT_DIFFUSE = (0.6, 0.6, 0.6, 1.0)
+LIGHT_DIRECTION = (0.3, 1.0, 0.5, 0.0)  # w = 0: luz direccional, en coordenadas del mundo
+# Vista 1: órbita automática alrededor del Arco
+ORBIT_TARGET = (0.0, 25.0, 0.0)   # m, el Arco
+ORBIT_DISTANCE = 416.0            # m del ojo al objetivo
+ORBIT_ELEVATION = 33.0            # grados sobre el horizonte del objetivo
+ORBIT_START_ANGLE = 38.0          # grados: el ojo empieza hacia (+X, +Z)
+ORBIT_STEP = 0.2                  # grados por cuadro
+# Vistas 2 a 4, fijas: (ojo, objetivo, vector "arriba") en m
+CAMERA_VIEWS = {
+    2: ((-2.37, 232.0, 0.94), (-2.37, 0.0, 0.94), (0.0, 0.0, -1.0)),  # la Étoile desde arriba, norte arriba: ocupa ~80 % del alto
+    3: ((100.0, 30.0, 95.0), (45.0, 0.0, 25.0), (0.0, 1.0, 0.0)),      # Champs-Élysées ↔ Étoile, con el Arco detrás
+    4: ((62.1, 7.0, 144.1), (77.5, 3.5, 148.5), (0.0, 1.0, 0.0)),    # Avenue Marceau ↔ anillo exterior, a ~45° de las dos calles: se ven los focos de sus dos semáforos
+}
+# Vista 5: sigue a un coche desde atrás y arriba
+CHASE_BACK = 14.0     # m detrás del coche
+CHASE_HEIGHT = 6.0    # m sobre la calle
+CHASE_AHEAD = 6.0     # m delante del coche hacia donde mira la cámara
+
+# --- Cielo (cilindro con textura, techos hasta el horizonte y niebla) ---
+SKY_TEXTURE = str(ROOT / "assets/sky/sky.png")
+ROOFTOPS_TEXTURE = str(ROOT / "assets/sky/rooftops.png")
+SKY_CENTER = (-2.37, 0.94)  # (x, z) m, centro de la Place Charles de Gaulle
+SKY_RADIUS = 900.0
+SKY_HEIGHT = 400.0
+SKY_SEGMENTS = 128
+SKY_GROUND_Y = -0.6         # m, justo debajo del mapa
+ROOF_TILE = 256.0           # m que cubre una copia de rooftops.png
+FOG_START = 450.0           # m del ojo
+FOG_END = 1000.0

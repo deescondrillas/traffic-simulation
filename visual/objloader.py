@@ -2,6 +2,7 @@
 # A01739769 – Enrique Jiménez
 # 2026-11-18
 
+from OpenGL.GLU import gluBuild2DMipmaps
 from OpenGL.GL import *
 import pygame
 import os
@@ -16,9 +17,10 @@ class OBJ:
     ix, iy = surf.get_rect().size
     texid = glGenTextures(1)
     glBindTexture(GL_TEXTURE_2D, texid)
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+    # Mipmaps: sin ellos, las texturas del mapa vistas de lejos parpadean
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ix, iy, 0, GL_RGBA, GL_UNSIGNED_BYTE, image)
+    gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, ix, iy, GL_RGBA, GL_UNSIGNED_BYTE, image)
     return texid
 
   @classmethod

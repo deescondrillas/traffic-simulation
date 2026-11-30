@@ -6,3 +6,6 @@ text removed, lane markings added. Derivatives must keep this license and stay n
 
 Lane markings and road_graph.json: derived from OpenStreetMap data,
 (c) OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright).
+
+Textures (textures/*.png), UV coordinates and the `arc` / `buildings_top` materials were added by hand
+on top of the built OBJ. Re-running tools/build.py regenerates the OBJ without them.
