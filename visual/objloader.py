@@ -1,6 +1,6 @@
 # A01739410 – Franco De Escondrillas
 # A01739769 – Enrique Jiménez
-# 2026-11-18
+# 2026-11-30
 
 from OpenGL.GLU import gluBuild2DMipmaps
 from OpenGL.GL import *
@@ -8,20 +8,23 @@ import pygame
 import os
 
 
+def load_texture(surface: pygame.Surface, wrap_t: int = GL_REPEAT) -> int:
+  '''(Int) Crea una textura con mipmaps.'''
+  # Sin mipmaps, el pavimento y las fachadas lejanas parpadean
+  data = pygame.image.tostring(surface, "RGBA", True)
+  w, h = surface.get_size()
+  tex = glGenTextures(1)
+  glBindTexture(GL_TEXTURE_2D, tex)
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_t)
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+  gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, w, h, GL_RGBA, GL_UNSIGNED_BYTE, data)
+  return tex
+
+
 class OBJ:
-  generate_on_init = True
-  @classmethod
-  def loadTexture(cls, imagefile):
-    surf = pygame.image.load(imagefile)
-    image = pygame.image.tostring(surf, 'RGBA', 1)
-    ix, iy = surf.get_rect().size
-    texid = glGenTextures(1)
-    glBindTexture(GL_TEXTURE_2D, texid)
-    # Mipmaps: sin ellos, las texturas del mapa vistas de lejos parpadean
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-    gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, ix, iy, GL_RGBA, GL_UNSIGNED_BYTE, image)
-    return texid
+  '''OBJ Wavefront leído en listas; el dibujo lo arma visual/renderer.py.'''
 
   @classmethod
   def loadMaterial(cls, filename):
@@ -38,23 +41,20 @@ class OBJ:
       elif mtl is None:
         raise ValueError("mtl file doesn't start with newmtl stmt")
       elif values[0] == 'map_Kd':
-        # load the texture referred to by this declaration
         mtl[values[0]] = values[1]
         imagefile = os.path.join(dirname, mtl['map_Kd'])
-        mtl['texture_Kd'] = cls.loadTexture(imagefile)
+        mtl['texture_Kd'] = load_texture(pygame.image.load(imagefile))
       else:
         mtl[values[0]] = list(map(float, values[1:]))
     return contents
 
 
   def __init__(self, filename, swapyz=False):
-    """Loads a Wavefront OBJ file. """
     self.vertices = []
     self.colors = []
     self.normals = []
     self.texcoords = []
     self.faces = []
-    self.gl_list = 0
     self.mtl = {}
     dirname = os.path.dirname(filename)
 
@@ -68,7 +68,7 @@ class OBJ:
         if swapyz:
           v = v[0], v[2], v[1]
         self.vertices.append(v)
-        # Color por vértice (`v x y z r g b`), para OBJ exportados sin .mtl
+        # Color por vértice (`v x y z r g b`) para OBJ sin .mtl
         self.colors.append(list(map(float, values[4:7])) if len(values) >= 7 else [1.0, 1.0, 1.0])
       elif values[0] == 'vn':
         v = list(map(float, values[1:4]))
@@ -97,45 +97,3 @@ class OBJ:
           else:
             norms.append(0)
         self.faces.append((face, norms, texcoords, material))
-    if self.generate_on_init:
-      self.generate()
-
-
-  def generate(self):
-    self.gl_list = glGenLists(1)
-    glNewList(self.gl_list, GL_COMPILE)
-    glEnable(GL_TEXTURE_2D)
-    glFrontFace(GL_CCW)
-    for face in self.faces:
-      vertices, normals, texture_coords, material = face
-
-      mtl = self.mtl.get(material)
-      if mtl is None:
-        pass
-      elif 'texture_Kd' in mtl:
-        # use diffuse texmap
-        glBindTexture(GL_TEXTURE_2D, mtl['texture_Kd'])
-      else:
-        # just use diffuse colour
-        glColor(*mtl['Kd'])
-
-      glBegin(GL_POLYGON)
-      for i in range(len(vertices)):
-        if normals[i] > 0:
-          glNormal3fv(self.normals[normals[i] - 1])
-        if mtl is None:
-          glColor3fv(self.colors[vertices[i] - 1])
-        if texture_coords[i] > 0:
-          glTexCoord2fv(self.texcoords[texture_coords[i] - 1])
-        glVertex3fv(self.vertices[vertices[i] - 1])
-      glEnd()
-    glDisable(GL_TEXTURE_2D)
-    glEndList()
-
-
-  def render(self):
-    glCallList(self.gl_list)
-
-
-  def free(self):
-    glDeleteLists([self.gl_list])

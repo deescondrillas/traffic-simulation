@@ -3,51 +3,21 @@
 # 2026-11-30
 
 from config import (
-  BLINKER_COLOR,
-  BLINKER_PERIOD,
-  BRAKE_COLOR,
-  CAR_DIR,
-  CAR_HUES,
-  CAR_LAMP_SIZE,
-  CAR_PARTS,
-  CAR_SCALE,
-  FRONT_LAMP,
-  FRONT_TIRE,
-  REAR_AXLE,
-  ROAD_Y,
-  TAIL_LAMP,
-  TIRE_RADIUS,
   CAMERA_VIEWS,
+  CAR_LENGTH,
   CHASE_AHEAD,
   CHASE_BACK,
   CHASE_HEIGHT,
-  CLEAR_COLOR,
-  FOVY,
-  GREEN_BLINK_PERIOD,
-  LAMP_COLOR_TOLERANCE,
-  LAMP_HALO_ALPHA,
-  LAMP_HALO_OFFSET,
-  LAMP_HALO_SCALE,
-  LAMP_HALO_SEGMENTS,
-  LAMP_MESH_COLORS,
-  LAMP_OFF_FACTOR,
-  LAMP_ON_COLORS,
-  LIGHT_DIFFUSE,
-  LIGHT_DIRECTION,
-  MAP_OBJ,
   ORBIT_DISTANCE,
   ORBIT_ELEVATION,
   ORBIT_START_ANGLE,
   ORBIT_STEP,
   ORBIT_TARGET,
+  ROOT,
   SCREEN_HEIGHT,
   SCREEN_WIDTH,
-  TRAFFIC_LIGHT_HEIGHT,
-  TRAFFIC_LIGHT_OBJ,
-  ZFAR,
-  ZNEAR,
 )
-from math import cos, radians, sin, tau
+from math import atan2, cos, radians, sin, tau
 from agents.car_agent import STOPPED, YIELDING
 from visual.objloader import OBJ
 from visual.sky import Sky
@@ -58,29 +28,70 @@ import numpy as np
 import colorsys
 import os
 
+# OpenGL
+FOVY = 45.0
+ZNEAR = 1.0
+ZFAR = 2000.0
+CLEAR_COLOR = (0.55, 0.7, 0.85, 1.0)  # cielo
+LIGHT_DIFFUSE = (0.6, 0.6, 0.6, 1.0)
+LIGHT_DIRECTION = (0.3, 1.0, 0.5, 0.0)  # w = 0: direccional, en coordenadas del mundo
+
+# Mapa
+MAP_OBJ = str(ROOT / "assets/arc_de_triomphe/arc_de_triomphe.obj")
+
+# Semáforo
+TRAFFIC_LIGHT_OBJ = str(ROOT / "assets/traffic_light/traffic_light.obj")
+TRAFFIC_LIGHT_HEIGHT = 6.0  # m, altura del poste ya escalado
+# El OBJ no trae .mtl: cada foco se reconoce por su color de vértice exportado
+LAMP_MESH_COLORS = {
+  "red": (0.847059, 0.376471, 0.376471),
+  "yellow": (0.941176, 0.984314, 0.419608),
+  "green": (0.423529, 1.0, 0.898039),
+}
+LAMP_COLOR_TOLERANCE = 1e-3
+LAMP_ON_COLORS = {
+  "red": (1.0, 0.12, 0.08),
+  "yellow": (1.0, 0.85, 0.1),
+  "green": (0.15, 1.0, 0.6),
+}
+GREEN_BLINK_PERIOD = 0.5    # s encendido y s apagado del verde parpadeante
+LAMP_OFF_FACTOR = 0.25      # brillo del foco apagado
+LAMP_HALO_SCALE = 1.5       # radio del halo / radio del foco
+LAMP_HALO_ALPHA = 0.6       # opacidad del halo al centro
+LAMP_HALO_SEGMENTS = 24
+LAMP_HALO_OFFSET = -0.15    # m delante de la cara frontal (evita z-fighting)
+
+# Coche: unidades del .obj con swapyz, X = largo (frente +X), Y = alto, Z = ancho
+CAR_DIR = str(ROOT / "assets/car")
+CAR_PARTS = ("carroceria.obj", "llanta_FL.obj", "llanta_FR.obj", "llantas_traseras.obj")
+CAR_HUES = 12                       # tonos de carrocería (0 = rojo del .mtl)
+CAR_MESH_LENGTH = 9.85              # largo de la carrocería, unidades del .obj
+CAR_SCALE = CAR_LENGTH / CAR_MESH_LENGTH
+TIRE_RADIUS = 0.71
+REAR_AXLE = (-2.5, -0.5, 0.0)       # centro de llantas_traseras.obj
+FRONT_TIRE = (3.35, -0.5, 1.6)      # llanta delantera izquierda; la derecha espeja Z
+ROAD_Y = 0.15                       # m, superficie de las calles en el mapa
+# Luces en unidades del .obj, una por lado (espejo en Z)
+TAIL_LAMP = (-4.62, 0.5, 1.15)
+FRONT_LAMP = (5.05, 0.3, 1.3)
+CAR_LAMP_SIZE = 0.25                # medio lado del cuadro, unidades del .obj
+BRAKE_COLOR = (1.0, 0.05, 0.05)
+BLINKER_COLOR = (1.0, 0.6, 0.0)
+BLINKER_PERIOD = 0.4                # s encendido y s apagado
+
 Vec3 = tuple[float, float, float]
-Vertex = tuple[Vec3, Vec3, Vec3] # posición, normal, color
+Vertex = tuple[Vec3, Vec3, Vec3]  # posición, normal, color
 Triangle = tuple[Vertex, Vertex, Vertex]
 
 
-class _MeshData(OBJ):
-  """Solo lee el archivo: las display lists se arman aparte, una por pieza."""
-
-  generate_on_init = False
-
-
 def _read_vertex_color_obj(path: str) -> list[tuple[list[int], list[Triangle]]]:
-  """Lee un OBJ con color por vértice (`v x y z r g b`) y lo regresa en triángulos.
-
-  Cada triángulo va junto con los índices de sus vértices, para poder separar
-  después las piezas conexas.
-  """
-  obj = _MeshData(path)
+  '''(List) Retorna los triángulos de un OBJ con color por vértice, con los índices de sus vértices.'''
+  obj = OBJ(path)
   positions, normals = _to_map_frame(obj.vertices, obj.normals)
   triangles = []
   for face, norms, _, _ in obj.faces:
     corners = [(v - 1, n - 1 if n > 0 else None) for v, n in zip(face, norms)]
-    # Abanico: el OBJ ya viene en triángulos, pero así también acepta polígonos
+    # Abanico: acepta también polígonos
     for k in range(1, len(corners) - 1):
       tri = (corners[0], corners[k], corners[k + 1])
       triangles.append((
@@ -91,11 +102,7 @@ def _read_vertex_color_obj(path: str) -> list[tuple[list[int], list[Triangle]]]:
 
 
 def _to_map_frame(positions: list[Vec3], normals: list[Vec3]) -> tuple[list[Vec3], list[Vec3]]:
-  """Pasa del marco exportado (poste hacia +Z, focos hacia −Y) al del mapa.
-
-  Queda la base del poste en el origen, Y hacia arriba, brazo hacia +X y focos
-  mirando hacia +Z, con la altura del poste en metros.
-  """
+  '''(Tuple) Pasa del marco exportado al del mapa: base en el origen, Y arriba, altura en m.'''
   low = min(p[2] for p in positions)
   high = max(p[2] for p in positions)
   base = [p for p in positions if p[2] == low]
@@ -115,7 +122,7 @@ def _lamp_of(color: Vec3) -> str | None:
 
 
 def _connected_pieces(triangles: list[tuple[list[int], Triangle]]) -> list[list[Triangle]]:
-  """Separa los triángulos en piezas conexas (un foco por cabeza del semáforo)."""
+  '''(List) Retorna los triángulos separados en piezas conexas (un foco cada una).'''
   parent = {}
 
   def find(a):
@@ -134,13 +141,10 @@ def _connected_pieces(triangles: list[tuple[list[int], Triangle]]) -> list[list[
 
 
 class _Mesh:
-  """Triángulos en un VBO intercalado: posición, normal y, si `with_color`, color.
-
-  Con 60 coches y 34 semáforos, las display lists de PyOpenGL en macOS no llegan a 30 FPS;
-  el VBO dibuja lo mismo ≈ 2.4 veces más rápido.
-  """
+  '''Triángulos en un VBO intercalado: posición, normal y, si `with_color`, color.'''
 
   def __init__(self, triangles: list[Triangle], with_color: bool) -> None:
+    # VBO: ≈ 2.4× más rápido que las display lists, que en macOS no llegan a 30 FPS
     rows = [(*p, *n, *c) if with_color else (*p, *n) for tri in triangles for p, n, c in tri]
     self._with_color = with_color
     self._stride = (9 if with_color else 6) * 4  # bytes por vértice (float32)
@@ -167,8 +171,8 @@ class _Mesh:
 
 
 def _read_material_obj(path: str, swapyz: bool) -> list[Triangle]:
-  """Lee un OBJ con `.mtl` y lo regresa en triángulos con el color difuso de su material."""
-  obj = _MeshData(path, swapyz=swapyz)
+  '''(List) Retorna los triángulos de un OBJ con `.mtl`, con el color difuso de su material.'''
+  obj = OBJ(path, swapyz=swapyz)
   triangles = []
   for face, norms, _, material in obj.faces:
     color = tuple(obj.mtl[material]["Kd"][:3]) if material in obj.mtl else (1.0, 1.0, 1.0)
@@ -180,13 +184,13 @@ def _read_material_obj(path: str, swapyz: bool) -> list[Triangle]:
 
 
 def shift_hue(color: Vec3, shift: float) -> Vec3:
-  """Gira el tono de `color` `shift` vueltas (0..1) en HSV; los grises y el negro no cambian."""
+  '''(Tuple) Retorna `color` con el tono girado `shift` vueltas (0..1) en HSV.'''
   h, s, v = colorsys.rgb_to_hsv(*color)
   return colorsys.hsv_to_rgb((h + shift) % 1.0, s, v)
 
 
 def _compile_halos(pieces: list[list[Triangle]], color: Vec3, front_z: float) -> int:
-  """Un disco degradado, transparente hacia la orilla, delante de cada foco."""
+  '''(Int) Compila una display list con un halo degradado delante de cada foco.'''
   gl_list = glGenLists(1)
   glNewList(gl_list, GL_COMPILE)
   for piece in pieces:
@@ -208,18 +212,11 @@ def _compile_halos(pieces: list[list[Triangle]], color: Vec3, front_z: float) ->
 
 
 class TrafficLightMesh:
-  """Semáforo de `assets/traffic_light/traffic_light.obj` con focos que se encienden por código.
+  '''Semáforo 3D cuyos focos se encienden por código.'''
 
-  El OBJ no trae `.mtl`, pero sí color por vértice: cada foco se reconoce por el
-  color con que se exportó (`LAMP_MESH_COLORS`). El cuerpo y cada color de foco se
-  compilan en display lists separadas, así un solo modelo sirve para los 11
-  semáforos en cualquier estado.
-
-  Requiere `GL_COLOR_MATERIAL` activo si hay iluminación, igual que el ejemplo de clase.
-  """
-
-  def __init__(self, path: str = TRAFFIC_LIGHT_OBJ) -> None:
-    triangles = _read_vertex_color_obj(path)
+  def __init__(self) -> None:
+    # Los focos se reconocen por color de vértice; con luz eso requiere GL_COLOR_MATERIAL
+    triangles = _read_vertex_color_obj(TRAFFIC_LIGHT_OBJ)
     front_z = max(p[2] for _, tri in triangles for p, _, _ in tri)
     body = []
     lamps = {name: [] for name in LAMP_MESH_COLORS}
@@ -235,7 +232,7 @@ class TrafficLightMesh:
     }
 
   def draw(self, lit: str | None = None) -> None:
-    """Dibuja el semáforo con el foco `lit` ("red", "yellow" o "green") encendido."""
+    '''(Void) Dibuja el semáforo con el foco `lit` encendido.'''
     self._body.draw()
     for name, mesh in self._lamps.items():
       if name != lit:
@@ -245,12 +242,12 @@ class TrafficLightMesh:
       return
 
     glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-    # Sin iluminación el foco sale a color pleno desde cualquier ángulo: parece emitir luz
+    # Sin luz el foco sale a color pleno: parece emitir
     glDisable(GL_LIGHTING)
     glDisable(GL_TEXTURE_2D)
     glColor3f(*LAMP_ON_COLORS[lit])
     self._lamps[lit].draw()
-    # Mezcla aditiva para el resplandor; sin escribir profundidad para no tapar lo de atrás
+    # Mezcla aditiva sin escribir profundidad: no tapa lo de atrás
     glEnable(GL_BLEND)
     glBlendFunc(GL_SRC_ALPHA, GL_ONE)
     glDepthMask(GL_FALSE)
@@ -266,60 +263,55 @@ class TrafficLightMesh:
 
 
 def lit_lamp(state: str, seconds_in_state: float) -> str | None:
-  """Foco encendido para un estado del semáforo; el verde parpadeante alterna con apagado."""
+  '''(Object) Retorna el foco encendido del estado, o None si está apagado.'''
   if state == "blinking_green":
     return "green" if int(seconds_in_state / GREEN_BLINK_PERIOD) % 2 == 0 else None
   return state
 
 
-def setup_gl(zfar: float = ZFAR) -> None:
+def setup_gl() -> None:
   glClearColor(*CLEAR_COLOR)
   glEnable(GL_DEPTH_TEST)
   glMatrixMode(GL_PROJECTION)
   glLoadIdentity()
-  gluPerspective(FOVY, SCREEN_WIDTH / SCREEN_HEIGHT, ZNEAR, zfar)
+  gluPerspective(FOVY, SCREEN_WIDTH / SCREEN_HEIGHT, ZNEAR, ZFAR)
   glMatrixMode(GL_MODELVIEW)
   glLightfv(GL_LIGHT0, GL_AMBIENT, (0.5, 0.5, 0.5, 1.0))
   glLightfv(GL_LIGHT0, GL_DIFFUSE, LIGHT_DIFFUSE)
   glEnable(GL_LIGHTING)
   glEnable(GL_LIGHT0)
   glEnable(GL_COLOR_MATERIAL)
-  glEnable(GL_NORMALIZE) # los coches usan glScalef; sin esto la luz falla
+  glEnable(GL_NORMALIZE)  # los coches usan glScalef; sin esto la luz falla
 
 
 class Camera:
-  """Vistas fijas que se eligen con las teclas 1 a 5; ninguna se mueve con el teclado.
-
-  1. Órbita automática alrededor del Arco.
-  2–4. Puntos fijos de `CAMERA_VIEWS`: la Étoile desde arriba y dos cruces.
-  5. Detrás de un coche; cada vez que se elige pasa al siguiente.
-  """
+  '''Cámara con vistas fijas que se eligen con las teclas 1 a 5.'''
 
   def __init__(self) -> None:
     self.view = 1
-    self.angle = ORBIT_START_ANGLE # grados
-    self.followed = -1 # índice del coche de la vista 5
+    self.angle = ORBIT_START_ANGLE  # grados
+    self.followed = -1  # índice del coche de la vista 5
 
   def select(self, view: int) -> None:
     if view == 5:
       self.followed += 1
     self.view = view
 
-  def apply(self, model) -> None:
+  def apply(self, model, pose_of) -> None:
     glLoadIdentity()
     if self.view == 1:
       self.angle += ORBIT_STEP
       gluLookAt(*self._orbit_eye(), *ORBIT_TARGET, 0.0, 1.0, 0.0)
     elif self.view == 5 and model.cars:
-      gluLookAt(*self._chase(model.cars[self.followed % len(model.cars)]), 0.0, 1.0, 0.0)
+      gluLookAt(*self._chase(pose_of(model.cars[self.followed % len(model.cars)])), 0.0, 1.0, 0.0)
     else:
-      eye, target, up = CAMERA_VIEWS.get(self.view, CAMERA_VIEWS[2])
+      eye, target, up = CAMERA_VIEWS[self.view]
       gluLookAt(*eye, *target, *up)
-    # La luz se fija después de la cámara para que quede en coordenadas del mundo
+    # La luz va después de la cámara: queda en coordenadas del mundo
     glLightfv(GL_LIGHT0, GL_POSITION, LIGHT_DIRECTION)
 
   def _orbit_eye(self) -> Vec3:
-    ground = ORBIT_DISTANCE * cos(radians(ORBIT_ELEVATION)) # radio de la órbita en el plano horizontal
+    ground = ORBIT_DISTANCE * cos(radians(ORBIT_ELEVATION))  # radio horizontal de la órbita
     return (
       ORBIT_TARGET[0] + ground * sin(radians(self.angle)),
       ORBIT_TARGET[1] + ORBIT_DISTANCE * sin(radians(ORBIT_ELEVATION)),
@@ -327,21 +319,18 @@ class Camera:
     )
 
   @staticmethod
-  def _chase(car) -> tuple[float, ...]:
-    """Ojo y objetivo detrás del coche; su frente (+X del modelo) apunta a (cos ψ, −sin ψ)."""
-    x, z, psi, _ = car.render_pose()
+  def _chase(pose) -> tuple[float, ...]:
+    '''(Tuple) Retorna ojo y objetivo detrás del coche; su frente (+X) apunta a (cos ψ, −sin ψ).'''
+    x, z, psi, _, _ = pose
     fx, fz = cos(psi), -sin(psi)
     return (x - CHASE_BACK * fx, ROAD_Y + CHASE_HEIGHT, z - CHASE_BACK * fz,
             x + CHASE_AHEAD * fx, ROAD_Y + 1.0, z + CHASE_AHEAD * fz)
 
 
-def _compile_by_material(path: str, swapyz: bool = False) -> int:
-  """Display list de un OBJ con un solo `glBegin` por material.
-
-  `OBJ.generate` abre un `GL_POLYGON` por cara; con las ~100 000 caras del mapa eso
-  baja a menos de 10 FPS.
-  """
-  obj = _MeshData(path, swapyz=swapyz)
+def _compile_by_material(path: str) -> int:
+  '''(Int) Compila una display list de un OBJ con un glBegin por material.'''
+  # Un GL_POLYGON por cara, como en el ejemplo de clase, baja el mapa (~100k caras) de 10 FPS
+  obj = OBJ(path)
   by_material = {}
   for face, norms, texs, material in obj.faces:
     for k in range(1, len(face) - 1):
@@ -354,7 +343,7 @@ def _compile_by_material(path: str, swapyz: bool = False) -> int:
   for material, corners in by_material.items():
     mtl = obj.mtl.get(material, {})
     if "texture_Kd" in mtl:
-      # La textura ya trae el color; en blanco no se oscurece
+      # En blanco la textura no se oscurece
       glEnable(GL_TEXTURE_2D)
       glBindTexture(GL_TEXTURE_2D, mtl["texture_Kd"])
       glColor3f(1.0, 1.0, 1.0)
@@ -374,11 +363,9 @@ def _compile_by_material(path: str, swapyz: bool = False) -> int:
   return gl_list
 
 
-# Nodos reducidos: cada transformación es el producto S·R·T ya resuelto (forma cerrada),
-# en el orden por columnas que espera glMultMatrixf.
-
+# Matrices S·R·T por columnas, como las espera glMultMatrixf
 def _body_matrix(x: float, y: float, z: float, yaw: float, scale: float) -> tuple[float, ...]:
-  """T(x, y, z) · R_y(yaw) · S(scale): coloca, orienta y escala el coche."""
+  '''(Tuple) Retorna T(x, y, z) · R_y(yaw) · S(scale) del coche.'''
   c, n = scale * cos(yaw), scale * sin(yaw)
   return (c,   0.0,   -n,  0.0,
           0.0, scale, 0.0, 0.0,
@@ -387,7 +374,7 @@ def _body_matrix(x: float, y: float, z: float, yaw: float, scale: float) -> tupl
 
 
 def _wheel_matrix(center: Vec3, steer: float, spin: float) -> tuple[float, ...]:
-  """T(center) · R_y(steer) · R_z(spin): la llanta rueda sobre su eje y gira con la dirección."""
+  '''(Tuple) Retorna T(center) · R_y(steer) · R_z(spin) de la llanta.'''
   cs, ss, cr, sr = cos(steer), sin(steer), cos(spin), sin(spin)
   return (cs * cr,  sr, -ss * cr, 0.0,
           -cs * sr, cr, ss * sr,  0.0,
@@ -396,10 +383,8 @@ def _wheel_matrix(center: Vec3, steer: float, spin: float) -> tuple[float, ...]:
 
 
 def _light_matrix(x: float, z: float, yaw: float) -> tuple[float, ...]:
-  """T(x, 0, z) · R_y(yaw) · S(−1, 1, 1).
-
-  Espejo en X: el brazo del modelo apunta a la derecha del conductor y el poste va en la esquina derecha.
-  """
+  '''(Tuple) Retorna T(x, 0, z) · R_y(yaw) · S(−1, 1, 1) del semáforo.'''
+  # Espejo en X: el brazo apunta a la derecha del conductor
   c, n = cos(yaw), sin(yaw)
   return (-c,  0.0, n,   0.0,
           0.0, 1.0, 0.0, 0.0,
@@ -408,21 +393,18 @@ def _light_matrix(x: float, z: float, yaw: float) -> tuple[float, ...]:
 
 
 class CarMesh:
-  """Coche en piezas (`assets/car`), dibujado como en `Carro.py`: carrocería, llantas traseras
-  que ruedan y delanteras que además giran con la dirección. Las luces de freno y las
-  direccionales son cuadros sin iluminación, para que parezcan encendidas.
-  """
+  '''Coche por piezas: carrocería, llantas traseras y delanteras (con dirección), y luces.'''
 
   def __init__(self) -> None:
     body, *wheels = (_read_material_obj(os.path.join(CAR_DIR, part), swapyz=True) for part in CAR_PARTS)
     self._front_left, self._front_right, self._rear = (_Mesh(tris, with_color=True) for tris in wheels)
     self._body_triangles = body
-    self._bodies: dict[int, _Mesh] = {} # una carrocería por tono, creada la primera vez que se pide
-    self._lift = (TIRE_RADIUS - REAR_AXLE[1]) * CAR_SCALE # del origen del modelo al piso, en m
+    self._bodies: dict[int, _Mesh] = {}  # una carrocería por tono, creada al pedirla
+    self._lift = (TIRE_RADIUS - REAR_AXLE[1]) * CAR_SCALE  # m, del origen del modelo al piso
 
-  def draw(self, car, time: float) -> None:
-    x, z, psi, steer = car.render_pose()
-    spin = -car.odometer / (TIRE_RADIUS * CAR_SCALE) # rad; negativo: ruedan hacia adelante
+  def draw(self, car, pose, time: float) -> None:
+    x, z, psi, steer, odometer = pose
+    spin = -odometer / (TIRE_RADIUS * CAR_SCALE)  # rad; negativo: rueda hacia adelante
     glPushMatrix()
     glMultMatrixf(_body_matrix(x, ROAD_Y + self._lift, z, psi, CAR_SCALE))
     self._body(car.hue).draw()
@@ -433,7 +415,7 @@ class CarMesh:
     glPopMatrix()
 
   def _body(self, hue: float) -> _Mesh:
-    """Carrocería con el tono más cercano a `hue` de los `CAR_HUES` posibles."""
+    '''(Object) Retorna la carrocería con el tono más cercano a `hue`.'''
     step = round(hue * CAR_HUES) % CAR_HUES
     if step not in self._bodies:
       shift = step / CAR_HUES
@@ -455,7 +437,7 @@ class CarMesh:
     if car.state in (YIELDING, STOPPED):
       lamps += [(TAIL_LAMP, side, BRAKE_COLOR) for side in (1, -1)]
     if car.change_timer > 0 and int(time / BLINKER_PERIOD) % 2 == 0:
-      # Hacia dentro de la Étoile (índice mayor) es a la izquierda: −Z en el modelo
+      # Hacia la Étoile (índice mayor) es izquierda: −Z en el modelo
       side = -1 if int(car.lane_id[-1]) > int(car.prev_lane[-1]) else 1
       lamps += [(TAIL_LAMP, side, BLINKER_COLOR), (FRONT_LAMP, side, BLINKER_COLOR)]
     if not lamps:
@@ -478,7 +460,7 @@ class CarMesh:
 
 
 class CityRenderer:
-  """Dibuja el mapa, los semáforos y los coches de un `CityModel`, sin modificarlo."""
+  '''Dibuja el mapa, los semáforos y los coches de un `CityModel` sin modificarlo.'''
 
   def __init__(self) -> None:
     self._sky = Sky()
@@ -486,6 +468,31 @@ class CityRenderer:
     self._map = _compile_by_material(MAP_OBJ)
     self._light = TrafficLightMesh()
     self._car = CarMesh()
+    self._prev: dict[int, tuple[float, ...]] = {}
+    self._alpha = 1.0
+
+  @staticmethod
+  def _pose(car) -> tuple[float, ...]:
+    return (*car.render_pose(), car.odometer)
+
+  def snapshot(self, model) -> None:
+    '''(Void) Guarda la pose de cada coche antes de un paso de simulación.'''
+    self._prev = {car.id: self._pose(car) for car in model.cars}
+
+  def blend(self, alpha: float) -> None:
+    '''(Void) Fija qué fracción del paso en curso se dibuja: 0 = pose anterior, 1 = actual.'''
+    self._alpha = min(max(alpha, 0.0), 1.0)
+
+  def pose(self, car) -> tuple[float, ...]:
+    '''(Tuple) Retorna (x, z, ψ, δ, odómetro) interpolado entre el paso anterior y el actual.'''
+    cur = self._pose(car)
+    old = self._prev.get(car.id)
+    if old is None:
+      return cur
+    a = self._alpha
+    x, z, psi, steer, odo = (o + a * (c - o) for o, c in zip(old, cur))
+    psi = old[2] + a * atan2(sin(cur[2] - old[2]), cos(cur[2] - old[2]))  # por el giro más corto
+    return x, z, psi, steer, odo
 
   def draw(self, model) -> None:
     self._sky.draw()
@@ -496,7 +503,7 @@ class CityRenderer:
       self._light.draw(lit_lamp(light.state, light.state_time))
       glPopMatrix()
     for car in model.cars:
-      self._car.draw(car, model.time)
+      self._car.draw(car, self.pose(car), model.time)
 
   def free(self) -> None:
     glDeleteLists(self._map, 1)

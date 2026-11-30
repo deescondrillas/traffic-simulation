@@ -9,3 +9,6 @@ Lane markings and road_graph.json: derived from OpenStreetMap data,
 
 Textures (textures/*.png), UV coordinates and the `arc` / `buildings_top` materials were added by hand
 on top of the built OBJ. Re-running tools/build.py regenerates the OBJ without them.
+
+The Étoile lane lines are repainted as circles by tools/circle_etoile.py, run on both OBJs after
+build.py, so they match the circular lanes the simulation drives.

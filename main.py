@@ -9,7 +9,6 @@ from pygame.locals import *
 from OpenGL.GL import *
 import pygame
 
-CAPTION_EVERY = 30  # cuadros entre actualizaciones del título de la ventana
 VIEW_KEYS = {K_1: 1, K_2: 2, K_3: 3, K_4: 4, K_5: 5}
 
 
@@ -19,7 +18,6 @@ def main() -> None:
   setup_gl()
   model = CityModel({"n_cars": N_CARS, "seed": SEED, "drivers": DRIVERS_FILE})
   model.sim_setup()
-  drivers = "con curso de manejo" if model.trained else "novatos (corre train.ipynb)"
   renderer = CityRenderer()
   camera = Camera()
   clock = pygame.time.Clock()
@@ -34,23 +32,25 @@ def main() -> None:
       elif event.type == KEYDOWN and event.key in VIEW_KEYS:
         camera.select(VIEW_KEYS[event.key])
 
-    # Simulación a paso fijo, independiente de los FPS
+    # Paso fijo, independiente de los FPS
     acc += clock.get_time() / 1000
     while acc >= SIM_DT:
+      renderer.snapshot(model)
       model.sim_step()
       acc -= SIM_DT
 
+    # Interpolación entre saltos
+    renderer.blend(acc / SIM_DT)
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-    camera.apply(model)
+    camera.apply(model, renderer.pose)
     renderer.draw(model)
     pygame.display.flip()
     clock.tick(FPS)
 
     frame += 1
-    if frame % CAPTION_EVERY == 0:
+    if frame % 30 == 0:
       pygame.display.set_caption(
-        f"Étoile · {len(model.cars)} coches {drivers} · t = {model.time:5.0f} s · "
-        f"{clock.get_fps():3.0f} FPS · vista {camera.view} · 1–5: vistas, Esc: salir")
+        f"Étoile · {len(model.cars)} coches · vista {camera.view}/5 · Esc para salir")
 
   renderer.free()
   pygame.quit()

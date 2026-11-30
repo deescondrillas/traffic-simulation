@@ -2,40 +2,26 @@
 # A01739769 – Enrique Jiménez
 # 2026-11-30
 
-from config import (
-  FOG_END,
-  FOG_START,
-  ROOF_TILE,
-  ROOFTOPS_TEXTURE,
-  SKY_CENTER,
-  SKY_GROUND_Y,
-  SKY_HEIGHT,
-  SKY_RADIUS,
-  SKY_SEGMENTS,
-  SKY_TEXTURE,
-)
+from config import ROOT
 from math import cos, sin, tau
-from OpenGL.GLU import gluBuild2DMipmaps
+from visual.objloader import load_texture
 from OpenGL.GL import *
 import pygame
 
-
-def load_texture(surface: pygame.Surface, wrap_t: int = GL_REPEAT) -> int:
-  """Textura con mipmaps: sin ellos, el pavimento y las fachadas lejanas parpadean."""
-  data = pygame.image.tostring(surface, "RGBA", True)
-  w, h = surface.get_size()
-  tex = glGenTextures(1)
-  glBindTexture(GL_TEXTURE_2D, tex)
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_t)
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-  gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA, w, h, GL_RGBA, GL_UNSIGNED_BYTE, data)
-  return tex
+SKY_TEXTURE = str(ROOT / "assets/sky/sky.png")
+ROOFTOPS_TEXTURE = str(ROOT / "assets/sky/rooftops.png")
+SKY_CENTER = (-2.37, 0.94)  # (x, z) m, centro de la Place Charles de Gaulle
+SKY_RADIUS = 900.0
+SKY_HEIGHT = 400.0
+SKY_SEGMENTS = 128
+SKY_GROUND_Y = -0.6         # m, justo debajo del mapa
+ROOF_TILE = 256.0           # m que cubre una copia de rooftops.png
+FOG_START = 450.0           # m del ojo
+FOG_END = 1000.0
 
 
 class Sky:
-  """Cilindro con el cielo, disco de techos hasta el horizonte y niebla del color del horizonte."""
+  '''Cilindro de cielo, disco de techos hasta el horizonte y niebla.'''
 
   def __init__(self) -> None:
     sky = pygame.image.load(SKY_TEXTURE)
@@ -53,7 +39,7 @@ class Sky:
     glEnable(GL_TEXTURE_2D)
     glColor3f(1.0, 1.0, 1.0)
     self._ground(self._textures[1])
-    glDisable(GL_FOG) # el cielo ya trae su bruma pintada
+    glDisable(GL_FOG)  # el cielo ya trae su bruma pintada
     self._cylinder(self._textures[0])
     glPopAttrib()
     glEndList()

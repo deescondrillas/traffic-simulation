@@ -2,33 +2,50 @@
 # A01739769 – Enrique Jiménez
 # 2026-11-30
 
-"""CarAgent: coche reactivo con máquina de estados, IDM, destinos por calle y juego de dos roles.
-
-DRIVING ⇄ YIELDING        encuentro en la Étoile (frena, o lo detiene la regla contra el atasco)
-DRIVING ⇄ STOPPED         semáforo en amarillo o rojo en el anillo exterior
-DRIVING ⇄ CHANGING_LANE   solo en la Étoile
-"""
-
 from __future__ import annotations
 
-from config import (
-    APPROACH_DIST, CAR_LENGTH, DECISION_DIST, EXIT_SPACE, GAP_BACK, GAP_FRONT, IDM_A, IDM_B, IDM_DELTA,
-    IDM_S0, IDM_T, LANE_BY_STREETS, LANE_CHANGE_ARC, LANE_CHANGE_TIME, LOOKAHEAD, MAX_SPEED, MIN_GAP,
-    MIN_RIVAL_DIST, N_STREETS, SIM_DT, STOP_EPS, T_CONFLICT, WHEELBASE, YIELD_TIMEOUT,
-)
-from environment.road_network import Lane, RoadNetwork, polar_angle
+from config import CAR_LENGTH, ETOILE_DETOUR, MAX_SPEED, SIM_DT
+from environment.road_network import N_STREETS, Lane, RoadNetwork
 from agents.game_theory import ROLE_A, ROLE_B, Inform
 import agentpy as ap
 import numpy as np
 import random
 import math
 
+# IDM
+APPROACH_DIST = 60.0     # m antes del alto en que manda INFORM al semáforo
+LOOKAHEAD = 120.0        # m
+STOP_EPS = 0.5           # m/s, por debajo se considera detenido
+MIN_GAP = 0.5            # m, por debajo frena de golpe
+IDM_DELTA = 4
+IDM_S0 = 2.0             # m
+IDM_A = 1.5              # m/s², aceleración
+IDM_B = 2.0              # m/s², frenado
+IDM_T = 1.2              # s
+WHEELBASE = (3.35 + 2.5) * (CAR_LENGTH / 9.85)   # m, del modelo 3D de visual/renderer.py
+
+# Étoile: carriles
+LANE_CHANGE_ARC = 2 * math.pi / 12  # rad reservados por carril para volver al 0
+LANE_BY_STREETS = (2, 5, 8, 10)     # calles a avanzar para usar el carril 1, 2, 3 y 4
+LANE_CHANGE_TIME = 2.0   # s
+LANE_CHANGE_MIN_V = 5.0  # m/s, solo para dibujar: acota el ángulo del cambio de carril
+MAX_STEER = math.radians(35.0)
+GAP_FRONT = 8.0          # m
+GAP_BACK = 10.0          # m
+
+# Étoile: juego de dos roles
+MIN_RIVAL_DIST = 10.0    # m, más cerca ya no se juega: se espera
+DECISION_DIST = 30.0     # m antes de la línea de ceda
+YIELD_TIMEOUT = 6.0      # s, evita esperas eternas
+EXIT_SPACE = 15.0        # m libres en el radio de salida para entrar
+T_CONFLICT = 4.0         # s, un coche de la glorieta que llega antes es rival
+
 DRIVING, YIELDING, STOPPED, CHANGING_LANE = "DRIVING", "YIELDING", "STOPPED", "CHANGING_LANE"
 STATES = (DRIVING, YIELDING, STOPPED, CHANGING_LANE)
 
 
 def idm_acceleration(v: float, gap: float, v_lead: float) -> float:
-    """IDM: acelera hacia MAX_SPEED y frena según la distancia y la diferencia de velocidad con el de adelante."""
+    '''(Float) Retorna la aceleración IDM según la distancia y velocidad del líder.'''
     free = 1.0 - (v / MAX_SPEED) ** IDM_DELTA
     if math.isinf(gap):
         return IDM_A * free
@@ -37,117 +54,110 @@ def idm_acceleration(v: float, gap: float, v_lead: float) -> float:
 
 
 class CarAgent(ap.Agent):
-    """Coche persistente: va de calle en calle y aprende solo de sus propios encuentros."""
+    '''Coche reactivo persistente: va de calle en calle y aprende de sus encuentros.'''
 
     def setup(self) -> None:
+        '''(Void) Inicializa el estado del coche.'''
         self.lane_id = ""
         self.s = 0.0
         self.v = 0.0
         self.state = DRIVING
-        self.street = 0                      # calle actual (o la última, si va por una glorieta)
-        self.dest = 0                        # calle a la que va en este tramo
-        self.goal = 0                        # calle destino; difiere de `dest` si se desvía por la Étoile
-        self.journey_start = 0.0
-        self.journey_streets = 0             # calles en sentido antihorario hasta `goal` al sortearla
-        self.route = ""                      # "etoile", "ring" o "detour" (anillo → Étoile)
+        self.street = 0                      # calle actual (la última, si va por glorieta)
+        self.dest = 0                        # calle de este tramo
+        self.goal = 0                        # difiere de dest si se desvía por la Étoile
         self.target_lane = 0
-        self.crossed = False                 # ya cruzó la línea de ceda/alto de su radio
+        self.crossed = False                 # ya cruzó la línea de ceda/alto
         self.may_cross = True
-        self.encounter: dict | None = None   # juego en curso (como B)
-        self.yield_line: tuple[float, CarAgent, float] | None = None  # cede como A: (s, B, desde cuándo)
+        self.encounter: dict | None = None   # juego en curso como B
+        self.yield_line: tuple[float, CarAgent, float] | None = None  # como A: (s, B, desde)
         self.change_timer = 0.0
-        self.prev_lane: str | None = None    # carril anterior, para mezclar la pose al cambiar de carril
+        self.prev_lane: str | None = None    # para mezclar la pose al cambiar de carril
         self.laps = 0
-        self.counts = np.ones((2, 2))        # counts[rol][acción que ha visto del rival]
-        self.odometer = 0.0                  # m recorridos, para que giren las llantas
-        self.trip_start: float | None = None
+        self.counts = np.ones((2, 2))        # counts[rol][acción vista del rival]
+        self.odometer = 0.0                  # m
+        self.trip_start = 0.0
         self.trip_wait = 0.0
         self._gap = math.inf
-        # Tono de la carrocería en vueltas (0..1) desde el rojo, solo para distinguirlo en pantalla.
-        # Usa `random` y no `self.model.random` para no alterar la secuencia de la simulación.
-        self.hue = random.random()
+        self.hue = random.random()           # `random` y no model.random: no altera la simulación
 
-    # --- utilidades ---
+    # Utilidades
     @property
     def net(self) -> RoadNetwork:
+        '''(Object) Retorna la red vial del modelo.'''
         return self.model.network
 
     @property
     def lane(self) -> Lane:
+        '''(Object) Retorna el carril actual.'''
         return self.net.lanes[self.lane_id]
 
     @property
     def etoile_k(self) -> int | None:
+        '''(None|Int) Retorna el índice del carril de la Étoile, o None si no va en ella.'''
         return int(self.lane_id[-1]) if self.lane_id.startswith("etoile_") else None
 
     def projected_s(self) -> float:
-        """s en el anillo al que se incorpora (solo radios)."""
+        '''(Float) Retorna la s proyectada en el anillo al que se incorpora (solo radios).'''
         return self.lane.end_s - (self.lane.length - self.s)
 
     def exit_from(self, ring: str) -> str:
-        """Radio por el que se llega a la calle destino desde una glorieta."""
+        '''(Str) Retorna el radio que lleva a la calle destino desde la glorieta ring.'''
         return self.net.lanes[ring].exits[self.dest][1]
 
     @property
     def exit_id(self) -> str | None:
-        """Radio por el que saldrá de la glorieta en la que va (None si va por un radio)."""
+        '''(None|Str) Retorna el radio por el que saldrá de la glorieta, None si va por un radio.'''
         if not self.lane.loop:
             return None
         return self.exit_from("ring" if self.lane_id == "ring" else "etoile_0")
 
     def exit_s(self) -> float | None:
+        '''(None|Float) Retorna la s de su salida en la glorieta.'''
         exit_id = self.exit_id
         return None if exit_id is None else self.net.lanes[exit_id].start_s
 
     def remaining_angle(self) -> float:
-        """Ángulo polar que falta hasta la salida elegida en la Étoile (0..2π)."""
-        theta_exit = self.net.theta_at("etoile_0", self.exit_s())
-        theta = self.net.theta_at(self.lane_id, self.s)
-        return float((theta_exit - theta) % (2 * np.pi))
+        '''(Float) Retorna el ángulo que falta hasta su salida en la Étoile (0..2π).'''
+        # Los carriles de la Étoile son concéntricos y empiezan en el mismo ángulo
+        exit_turn = self.exit_s() / self.net.lanes["etoile_0"].length
+        return float((exit_turn - self.s / self.lane.length) % 1.0 * 2 * np.pi)
 
     def roll_street(self, ring: str) -> int:
-        """Siguiente calle destino: se repite el tiro si es la actual o no tiene salida desde `ring`."""
+        '''(Int) Retorna la siguiente calle destino, distinta de la actual y con salida desde ring.'''
         while True:
             street = self.model.random.randint(1, N_STREETS)
             if street != self.street and self.net.has_exit(ring, street):
                 return street
 
     def plan_detour(self) -> None:
-        """Destino lejano por el anillo exterior: va a la siguiente calle que entra y cruza por la Étoile.
-
-        Mac-Mahon no tiene salida desde la Étoile, así que a ella siempre se llega por el anillo.
-        """
-        limit = self.model.detour
-        if limit is None or self.journey_streets <= limit or not self.net.has_exit("etoile_0", self.goal):
+        '''(Void) Si el destino queda lejos por el anillo, desvía por la Étoile.'''
+        if (ETOILE_DETOUR is None or (self.goal - self.street) % N_STREETS <= ETOILE_DETOUR
+                or not self.net.has_exit("etoile_0", self.goal)):
             return
-        via = next(st for k in (1, 2)
-                   if self.net.has_exit("ring", st := (self.street + k - 1) % N_STREETS + 1))
-        self.dest, self.route = via, "detour"
+        self.dest = next(st for k in (1, 2)
+                         if self.net.has_exit("ring", st := (self.street + k - 1) % N_STREETS + 1))
 
     def receive(self, msg: Inform) -> None:
-        """INFORM de otro coche: lo que hizo en el encuentro → un conteo más en el rol propio."""
+        '''(Void) Suma un conteo en el rol propio con la acción del rival en el encuentro.'''
         if msg.topic == "merge_action":
             own_role = ROLE_B if msg.content["role"] == ROLE_A else ROLE_A
             self.counts[own_role, msg.content["action"]] += 1
 
-    # --- entrar a un carril ---
+    # Entrar a un carril
     def enter_lane(self, lane_id: str, s: float) -> None:
+        '''(Void) Pasa al carril lane_id en s y actualiza la ruta si llega a una calle.'''
         prev = self.lane_id
         self.lane_id, self.s, self.crossed = lane_id, s, False
-        self.change_timer = 0.0                          # un cambio de carril termina al salir de la glorieta
+        self.change_timer = 0.0
         lane = self.lane
-        if not lane.loop:                                # llega a una calle: tira la siguiente
+        if not lane.loop:
             if prev:
                 self.model.finish_trip(self, "ring" if prev == "ring" else "etoile")
             self.street = lane.street
-            if self.goal and self.street == self.goal:   # en un desvío, la calle intermedia no cuenta
-                self.model.finish_journey(self)
+            if self.street == self.goal:
                 self.goal = 0
             if not self.goal:
                 self.goal = self.roll_street(lane.end_lane)
-                self.journey_start = self.model.time
-                self.journey_streets = (self.goal - self.street) % N_STREETS
-                self.route = "ring" if lane.end_lane == "ring" else "etoile"
             self.dest = self.goal
             if lane.end_lane == "ring":
                 self.plan_detour()
@@ -156,12 +166,13 @@ class CarAgent(ap.Agent):
             self.laps = 0
             self.target_lane = sum((self.dest - self.street) % N_STREETS >= cut for cut in LANE_BY_STREETS)
 
-    # --- decidir (con la foto del inicio del paso) ---
+    # Decidir (con la foto del inicio del paso)
     def decide(self) -> None:
+        '''(Void) Decide cruce, carril, aceleración y estado.'''
         if self.change_timer > 0:
             self.change_timer = max(0.0, self.change_timer - SIM_DT)
 
-        # coche de la glorieta que cede: la línea de ceda dura hasta que el entrante cruza
+        # La línea de ceda dura hasta que el entrante cruza
         if self.yield_line is not None:
             _, entrant, since = self.yield_line
             e = entrant.encounter
@@ -188,7 +199,7 @@ class CarAgent(ap.Agent):
         self.send_approach_inform()
 
     def decide_crossing(self) -> bool:
-        """¿Puede cruzar la línea de ceda/alto de su radio? Juego en la Étoile, semáforo en el anillo."""
+        '''(Bool) Retorna si puede cruzar su línea de ceda/alto: juego en la Étoile, semáforo en el anillo.'''
         lane = self.lane
         dist_stop = lane.stop_s - self.s
         end_idx = self.model.index[lane.end_lane]
@@ -201,7 +212,7 @@ class CarAgent(ap.Agent):
         if dist_stop > DECISION_DIST or not self.is_first():   # todavía no decide: se acerca
             self.encounter = None
             return True
-        # regla contra el atasco total: sin espacio en el radio de salida, está obligado a ceder
+        # Sin espacio en el radio de salida debe ceder: evita el atasco total
         exit_id = self.exit_from("etoile_0")
         exit_idx, exit_lane = self.model.index[exit_id], self.net.lanes[exit_id]
         if (exit_idx.window(0.0, EXIT_SPACE)
@@ -228,11 +239,7 @@ class CarAgent(ap.Agent):
         return e["winner"] == ROLE_B and not blocked
 
     def merge_blocked(self) -> bool:
-        """¿Hay conflicto en el anillo exterior para incorporarse con el semáforo en verde?
-
-        No cuentan los de su mismo radio que ya van por la curva (los sigue con el IDM), y quien ya pasó
-        la incorporación solo estorba si está detenido: si avanza, el IDM lo sigue al cruzar la línea.
-        """
+        '''(Bool) Retorna si hay conflicto en el anillo para incorporarse con verde.'''
         lane = self.lane
         idx = self.model.index["ring"]
         ring_len = idx.lane.length
@@ -240,9 +247,9 @@ class CarAgent(ap.Agent):
         upstream = lane.tail_len + CAR_LENGTH
         for s, car in zip(idx.s, idx.cars):
             if car.lane_id == self.lane_id:
-                continue
+                continue                                 # los de su radio los sigue el IDM
             past = (s - lane.end_s) % ring_len           # m después del punto de incorporación
-            if past <= downstream:
+            if past <= downstream:                       # quien ya pasó solo estorba si está detenido
                 if car.v < STOP_EPS:
                     return True
             elif past >= ring_len - upstream:
@@ -250,17 +257,17 @@ class CarAgent(ap.Agent):
         return False
 
     def is_first(self) -> bool:
-        """¿Es el primero de su radio que aún no cruza la línea?"""
+        '''(Bool) Retorna si es el primero de su radio que aún no cruza la línea.'''
         return not any(c is not self and not c.crossed and c.s > self.s for c in self.model.index[self.lane_id].cars)
 
     def rival_coming(self) -> bool:
-        """¿El rival sigue en el carril 0 y aún no llega al punto de incorporación?"""
+        '''(Bool) Retorna si el rival sigue en el carril 0 y aún no llega a la incorporación.'''
         rival = self.encounter["rival"]
         ring_len = self.net.lanes["etoile_0"].length
         return rival.lane_id == "etoile_0" and (self.lane.end_s - rival.s) % ring_len < ring_len / 2
 
     def find_rival(self) -> CarAgent | None:
-        """A: el coche del carril 0 que llegará al punto de incorporación en menos de T_CONFLICT s."""
+        '''(None|Object) Retorna el coche A del carril 0 que llega en menos de T_CONFLICT s.'''
         lane = self.lane
         ring = self.net.lanes["etoile_0"]
         idx = self.model.index["etoile_0"]
@@ -280,7 +287,7 @@ class CarAgent(ap.Agent):
         return best
 
     def lane_change(self) -> None:
-        """Un carril a la vez hacia el objetivo; reserva LANE_CHANGE_ARC por carril para volver al 0."""
+        '''(Void) Cambia un carril a la vez hacia el objetivo, reservando arco para volver al 0.'''
         k = self.etoile_k
         if self.change_timer > 0:
             return
@@ -291,7 +298,7 @@ class CarAgent(ap.Agent):
             dest = f"etoile_{k + 1}"
         else:
             return
-        s_new = self.net.s_at_angle(dest, self.net.theta_at(self.lane_id, self.s))
+        s_new = self.s * self.net.lanes[dest].length / self.lane.length   # mismo ángulo
         dest_idx = self.model.index[dest]
         if dest_idx.window(s_new - GAP_BACK, s_new + GAP_FRONT, exclude=self):
             return
@@ -302,7 +309,7 @@ class CarAgent(ap.Agent):
         self.change_timer = LANE_CHANGE_TIME
 
     def binding_gap(self) -> tuple[float, float, str]:
-        """(distancia, velocidad del líder, restricción) más restrictiva hacia adelante."""
+        '''(Tuple) Retorna (distancia, velocidad del líder, restricción) más restrictiva.'''
         lane = self.lane
         idx = self.model.index
         best = (math.inf, MAX_SPEED, DRIVING)
@@ -314,7 +321,7 @@ class CarAgent(ap.Agent):
 
         if lane.loop:
             d, car = idx[self.lane_id].ahead(self.s, self, LOOKAHEAD)
-            exits_here = self.exit_id is not None and self.net.lanes[self.exit_id].start_lane == self.lane_id
+            exits_here = self.dest in lane.exits
             d_exit = (self.exit_s() - self.s) % lane.length if exits_here else math.inf
             if car is not None and d <= d_exit + CAR_LENGTH:
                 consider(d - CAR_LENGTH, car.v, DRIVING)
@@ -322,7 +329,7 @@ class CarAgent(ap.Agent):
                 d2, car2 = idx[self.exit_id].ahead(-1e-9, self, LOOKAHEAD - d_exit)
                 if car2 is not None:
                     consider(d_exit + d2 - CAR_LENGTH, car2.v, DRIVING)
-            if self.lane_id == "ring":                     # semáforos del anillo
+            if self.lane_id == "ring":
                 light, d_stop = self.model.next_ring_light(self.s)
                 if (light is not None and d_stop < min(LOOKAHEAD, d_exit)
                         and not light.allows("RING", d_stop, self.v)):
@@ -340,12 +347,12 @@ class CarAgent(ap.Agent):
             elif self.crossed:                             # en la curva final: ya cuenta el anillo
                 end_len = self.net.lanes[lane.end_lane].length
                 d2, car2 = idx[lane.end_lane].ahead(self.projected_s() % end_len, self, LOOKAHEAD)
-                if car2 is not None:                       # adelante de su proyección
+                if car2 is not None:
                     consider(d2 - CAR_LENGTH, car2.v, DRIVING)
         return best
 
     def send_approach_inform(self) -> None:
-        """INFORM al semáforo: posición y velocidad dentro de su zona de aproximación."""
+        '''(Void) Manda INFORM al semáforo si está en su zona de aproximación.'''
         if self.lane_id == "ring":
             light, d_stop = self.model.next_ring_light(self.s)
             if light is not None and d_stop < APPROACH_DIST:
@@ -356,14 +363,15 @@ class CarAgent(ap.Agent):
                 self.model.light_of[self.lane_id].receive(
                     Inform(self.id, "approach", {"phase": "MERGE", "dist": d_stop, "v": self.v}))
 
-    # --- moverse ---
+    # Moverse
     def move(self) -> None:
+        '''(Void) Avanza ds y cambia de carril al llegar al final o a su salida.'''
         ds = self.v * SIM_DT
-        if ds > self._gap - MIN_GAP:                       # frena de golpe: nunca hay traslapes
+        if ds > self._gap - MIN_GAP:                       # nunca hay traslapes
             ds = max(0.0, self._gap - MIN_GAP)
             self.v = ds / SIM_DT
         self.odometer += ds
-        if self.trip_start is not None and self.v < STOP_EPS:
+        if self.v < STOP_EPS:
             self.trip_wait += SIM_DT
         lane = self.lane
         s_old, s_new = self.s, self.s + ds
@@ -379,32 +387,30 @@ class CarAgent(ap.Agent):
                 self.s = s_new
             return
 
-        # glorieta: ¿pasa por su salida?
-        ex = self.exit_s()
-        if ex is not None and self.net.lanes[self.exit_id].start_lane == self.lane_id:
-            d_exit = (ex - s_old) % lane.length
+        if self.dest in lane.exits:
+            d_exit = (self.exit_s() - s_old) % lane.length
             if d_exit <= ds:
                 self.enter_lane(self.exit_id, ds - d_exit)
                 return
-        if self.etoile_k is not None and self.etoile_k > 0:
-            before = self.remaining_angle()
-            self.s = s_new % lane.length
-            if self.remaining_angle() > before + np.pi:    # se pasó de su salida: otra vuelta
-                self.laps += 1
-            return
+        before = self.remaining_angle() if self.etoile_k else None
         self.s = s_new % lane.length
+        if before is not None and self.remaining_angle() > before + np.pi:   # otra vuelta
+            self.laps += 1
 
-    # --- dibujo (solo lectura) ---
+    # Dibujo (solo lectura)
     def render_pose(self) -> tuple[float, float, float, float]:
-        """(x, z, ψ, δ): posición, rumbo y ángulo de las llantas delanteras, δ = atan(L·κ).
-
-        Durante un cambio de carril mezcla linealmente la pose del carril anterior con la nueva.
-        """
-        x, z, psi, kappa = self.net.pose(self.lane_id, self.s)
+        '''(Tuple) Retorna (x, z, ψ, δ): posición, rumbo y giro de llantas, δ = atan(L·κ).'''
+        x, z, psi, kappa = self.lane.pose(self.s)
         if self.change_timer > 0 and self.prev_lane:
-            theta = polar_angle(x, z)
-            xo, zo, psi_o, _ = self.net.pose(self.prev_lane, self.net.s_at_angle(self.prev_lane, theta))
-            u = self.change_timer / LANE_CHANGE_TIME       # 1 → todavía en el carril anterior
-            x, z = u * xo + (1 - u) * x, u * zo + (1 - u) * z
-            psi = psi + u * math.atan2(math.sin(psi_o - psi), math.cos(psi_o - psi))
-        return x, z, psi, math.atan(WHEELBASE * kappa)
+            prev = self.net.lanes[self.prev_lane]                   # mismo ángulo en el carril anterior
+            xo, zo, _, _ = prev.pose(self.s * prev.length / self.lane.length)
+            w = 1 - self.change_timer / LANE_CHANGE_TIME   # 0 = aún en el carril anterior
+            f, df, ddf = 3 * w**2 - 2 * w**3, 6 * w * (1 - w), 6 - 12 * w   # smoothstep
+            # Desvío lateral e = (1 − f)·offset hacia la izquierda: ψ += atan(e'), κ += e''
+            offset = -(xo - x) * math.sin(psi) - (zo - z) * math.cos(psi)
+            x, z = x + (1 - f) * (xo - x), z + (1 - f) * (zo - z)
+            v = max(self.v, LANE_CHANGE_MIN_V)
+            psi += math.atan(-offset * df / (LANE_CHANGE_TIME * v))
+            kappa += -offset * ddf / (LANE_CHANGE_TIME * v) ** 2
+        steer = math.atan(WHEELBASE * kappa)
+        return x, z, psi, max(-MAX_STEER, min(MAX_STEER, steer))
